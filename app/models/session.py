@@ -1,5 +1,6 @@
 import sqlite3
 import uuid
+from contextlib import closing
 from datetime import datetime
 from typing import List, Optional
 from pathlib import Path
@@ -31,7 +32,8 @@ DB_PATH = Path(__file__).parent.parent / "db/sessions.db"
 
 def get_db_connection():
     """获取数据库连接"""
-    conn = sqlite3.connect(str(DB_PATH))
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(DB_PATH), timeout=10)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -117,6 +119,42 @@ def get_sessions(user_id: Optional[str] = None, biz_type: Optional[str] = None) 
         )
         for row in rows
     ]
+
+
+def get_session(thread_id: str) -> Optional[SessionResponse]:
+    """Query one session by its opaque thread id."""
+    with closing(get_db_connection()) as conn:
+        row = conn.execute(
+            """
+            SELECT thread_id, user_id, biz_type, name, created_at, updated_at
+            FROM sessions WHERE thread_id = ?
+            """,
+            (thread_id,),
+        ).fetchone()
+    return SessionResponse(**dict(row)) if row else None
+
+
+def touch_session(thread_id: str) -> None:
+    """Move a session to the top after it is used."""
+    with closing(get_db_connection()) as conn:
+        conn.execute(
+            "UPDATE sessions SET updated_at = ? WHERE thread_id = ?",
+            (datetime.now().isoformat(), thread_id),
+        )
+        conn.commit()
+
+
+def rename_session(thread_id: str, name: str) -> None:
+    """Set a concise display name for a session."""
+    cleaned = " ".join(name.split()).strip()[:40]
+    if not cleaned:
+        return
+    with closing(get_db_connection()) as conn:
+        conn.execute(
+            "UPDATE sessions SET name = ?, updated_at = ? WHERE thread_id = ?",
+            (cleaned, datetime.now().isoformat(), thread_id),
+        )
+        conn.commit()
 
 
 def delete_session(thread_id: str) -> bool:

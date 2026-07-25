@@ -6,10 +6,11 @@ from app.models.session import (
     SessionCreate,
     SessionResponse,
     get_sessions,
+    get_session,
     create_session,
     delete_session
 )
-from app.agent.email_agent import email_agent
+from app.agent.personal_chief import personal_chief
 
 router = APIRouter()
 
@@ -32,11 +33,12 @@ def list_sessions(
 @router.delete("/sessions/{thread_id}", tags=["会话"])
 async def remove_session(thread_id: str):
     """删除会话及其checkpoint"""
+    if get_session(thread_id) is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    await personal_chief.clear_messages(thread_id)
     deleted = delete_session(thread_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Session not found")
-    # 同步删除 LangGraph checkpoint 中的会话状态
-    await email_agent.clear_messages(thread_id)
     return {"message": "Session deleted successfully"}
 
 
@@ -44,7 +46,10 @@ async def remove_session(thread_id: str):
 async def get_session_messages(thread_id: str):
     """获取会话的历史消息"""
     try:
-        result = await email_agent.get_messages(thread_id)
-        return result
-    except Exception as e:
-        return {"messages": [], "error": str(e)}
+        if get_session(thread_id) is None:
+            raise HTTPException(status_code=404, detail="Session not found")
+        return {"messages": await personal_chief.get_messages(thread_id)}
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=503, detail="Message store unavailable")

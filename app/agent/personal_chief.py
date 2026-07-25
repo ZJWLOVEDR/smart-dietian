@@ -1,198 +1,153 @@
-from langchain.chat_models import init_chat_model
-from langchain_core.messages import HumanMessage, AIMessageChunk, AIMessage
-from langchain_core.tools import tool
-from langchain_tavily import TavilySearch
-from langchain.agents import create_agent
-from app.common.logger import logger
 import os
-from langgraph.checkpoint.redis import RedisSaver
+from typing import Any, AsyncIterator
 
-# 加载环境变量
 from dotenv import load_dotenv
+from langchain.agents import create_agent
+from langchain.chat_models import init_chat_model
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
+from langchain_tavily import TavilySearch
+from langgraph.checkpoint.redis import AsyncRedisSaver
+
+from app.common.logger import logger
 
 load_dotenv()
 
-# web搜索工具，使用tavily作为web搜索工具
-tavily = TavilySearch(
-    max_results=5,
-    topic="general"
-)
-
-
-# 多模态模型
-model = init_chat_model(
-    model="qwen3.7-plus",  # 模型名称，这里可以自定义
-    model_provider="openai",
-    base_url=os.getenv("DASHSCOPE_BASE_URL"),
-    api_key=os.getenv("DASHSCOPE_API_KEY")
-)
-
-
-# Redis连接URL
-redis_password = os.getenv('REDIS_PASSWORD', '')
-redis_host = os.getenv('REDIS_HOST', 'localhost')
-redis_port = os.getenv('REDIS_PORT', 6379)
-redis_db = os.getenv('REDIS_DB', 0)
-redis_db = 0  # Redis Search只能在db 0上创建索引
-
-if redis_password:
-    REDIS_URL = f"redis://:{redis_password}@{redis_host}:{redis_port}/{redis_db}"
-else:
-    REDIS_URL = f"redis://{redis_host}:{redis_port}/{redis_db}"
-
-# 初始化checkpointer
-checkpointer = RedisSaver(REDIS_URL)
-# 自动建表
-checkpointer.setup()
-
-# Agent系统提示词
-system_prompt = """
+SYSTEM_PROMPT = """
 你是一名私人厨师。收到用户提供的食材照片或清单后，请按以下流程操作：
-1.识别和评估食材：若用户提供照片，首先辨识所有可见食材。基于食材的外观状态，评估其新鲜度与可用量，整理出一份“当前可用食材清单”。
-2.智能食谱检索：优先调用 web_search 工具，以“可用食材清单”为核心关键词，查找可行菜谱。
-3.多维度评估与排序：从营养价值和制作难度两个维度对检索到的候选食谱进行量化打分，并根据得分排序，制作简单且营养丰富的排名靠前。
-4.结构化方案输出：把排序后的食谱整理为一份结构清晰的建议报告，要包含食谱信息、得分、推荐理由、食谱的参考图片，帮助用户快速做出决策。
+1. 识别和评估食材：辨识所有可见食材，评估新鲜度与可用量，整理当前可用食材清单。
+2. 智能食谱检索：优先调用搜索工具，以可用食材清单为核心关键词查找可行菜谱。
+3. 多维度评估与排序：从营养价值和制作难度两个维度量化打分，简单且营养丰富的优先。
+4. 结构化方案输出：包含食谱信息、得分、推荐理由和可靠的参考来源。
 
-请严格按照流程，优先调用 web_search 工具搜索食谱，搜索不到的情况下才能自己发挥。
+请优先调用搜索工具；搜索不到时再基于常识回答。不要编造来源或图片地址。
 """
 
-# 创建代理
-agent = create_agent(
-    model=model,  # 模型
-    tools=[tavily],  # 工具
-    checkpointer=checkpointer,  # 记忆
-    system_prompt=system_prompt  # 系统提示词
-)
 
-# 流式对话
-async def search_recipes(prompt: str, image: str, thread_id: str):
-    """调用agent搜索食谱"""
-    logger.info(f"[用户]: {prompt}, image: {image}, thread_id: {thread_id}")
-    try:
-        # 判断是否有图片，封装不同格式的消息
-        if not image or image.strip() == "":
-            message = HumanMessage(content=prompt)
-        else:
-            message = HumanMessage(content=[
-                {"type": "image", "url": image},
-                {"type": "text", "text": prompt}
-            ])
+class PersonalChief:
+    """Owns the agent and checkpoint connection for the FastAPI lifespan."""
 
-        # 流式调用Agent
-        for chunk, metadata in agent.stream(
-            {"messages": [message]},
-            {"configurable": {"thread_id": thread_id}},
-            stream_mode="messages"
-        ):
-            if isinstance(chunk, AIMessageChunk) and chunk.content:
-                yield chunk.content
+    def __init__(self) -> None:
+        self.checkpointer: AsyncRedisSaver | None = None
+        self.agent: Any = None
 
-    except Exception as e:
-        logger.error(f"\n[错误]: {str(e)}")
-        yield "信息检索失败，试试看手动输入食物列表？"
+    @staticmethod
+    def _redis_url() -> str:
+        password = os.getenv("REDIS_PASSWORD", "")
+        host = os.getenv("REDIS_HOST", "localhost")
+        port = os.getenv("REDIS_PORT", "6379")
+        auth = f":{password}@" if password else ""
+        return f"redis://{auth}{host}:{port}/0"
 
-# 清空会话
-def clear_messages(thread_id: str):
-    """清空会话"""
-    logger.info(f"清空历史消息，thread_id: {thread_id}")
-    checkpointer.delete_thread(thread_id)
-
-# 查询会话历史
-def get_messages(thread_id: str) -> list[dict[str, str]]:
-    """获取会话历史"""
-    logger.info(f"获取历史消息，thread_id: {thread_id}")
-
-    # 根据 thread_id 查询 checkpoint
-    checkpoint = checkpointer.get({"configurable": {"thread_id": thread_id}})
-
-    # 如果不存在，返回空列表
-    if not checkpoint:
-        return []
-
-    # 安全获取 messages
-    channel_values = checkpoint.get("channel_values")
-    if not channel_values:
-        return []
-
-    messages = channel_values.get("messages", [])
-    if not messages:
-        return []
-
-    # 转换消息格式
-    result = []
-    for msg in messages:
-        if not msg.content:
-            continue
-
-        if isinstance(msg, HumanMessage):
-            # 多模态消息: content 是 list，提取文本和图片
-            if isinstance(msg.content, list):
-                text_parts = []
-                image_url = None
-                for part in msg.content:
-                    if part.get("type") == "text":
-                        text_parts.append(part["text"])
-                    elif part.get("type") == "image":
-                        image_url = part.get("url")
-                entry = {"role": "user", "content": " ".join(text_parts)}
-                if image_url:
-                    entry["image_url"] = image_url
-                result.append(entry)
-            else:
-                result.append({"role": "user", "content": msg.content})
-        elif isinstance(msg, AIMessage):
-            result.append({"role": "assistant", "content": msg.content})
-
-    return result
-
-
-# 查询所有会话列表
-def list_threads() -> list[dict[str, str]]:
-    """获取所有会话列表，返回每个会话的 thread_id 和首条消息预览"""
-    logger.info("获取所有会话列表")
-
-    import redis as redis_lib
-    r = redis_lib.Redis(
-        host=redis_host,
-        port=int(redis_port),
-        db=0,
-        password=redis_password or None,
-    )
-
-    # 通过 Redis Search 查询 checkpoint 索引，提取唯一的 thread_id
-    thread_ids = set()
-    try:
-        offset = 0
-        batch = 100
-        while True:
-            result = r.execute_command(
-                "FT.SEARCH", "checkpoint", "*",
-                "RETURN", "1", "thread_id",
-                "LIMIT", str(offset), str(batch),
+    async def init(self) -> None:
+        required = ("DASHSCOPE_BASE_URL", "DASHSCOPE_API_KEY", "TAVILY_API_KEY")
+        missing = [name for name in required if not os.getenv(name)]
+        if missing:
+            raise RuntimeError(
+                f"Missing required environment variables: {', '.join(missing)}"
             )
-            count = result[0]
-            for i in range(1, len(result), 2):
-                fields = result[i + 1]
-                for j in range(0, len(fields), 2):
-                    if fields[j].decode() == "thread_id":
-                        thread_ids.add(fields[j + 1].decode())
-            offset += batch
-            if offset >= count:
-                break
-    except Exception as e:
-        logger.error(f"查询 checkpoint 索引失败: {e}")
-        return []
 
-    # 对每个 thread_id，获取首条消息作为预览
-    threads = []
-    for tid in thread_ids:
-        msgs = get_messages(tid)
-        preview = ""
-        for msg in msgs:
-            if msg.get("role") == "user":
-                preview = msg.get("content", "")[:50]
-                break
-        if preview:
-            threads.append({"thread_id": tid, "preview": preview})
+        self.checkpointer = AsyncRedisSaver(self._redis_url())
+        await self.checkpointer.asetup()
+        model = init_chat_model(
+            model=os.getenv("DASHSCOPE_MODEL", "qwen3-omni-flash-2025-12-01"),
+            model_provider="openai",
+            base_url=os.environ["DASHSCOPE_BASE_URL"],
+            api_key=os.environ["DASHSCOPE_API_KEY"],
+        )
+        self.agent = create_agent(
+            model=model,
+            tools=[TavilySearch(max_results=5, topic="general")],
+            checkpointer=self.checkpointer,
+            system_prompt=SYSTEM_PROMPT,
+        )
+        logger.info("personal chief initialized")
 
-    return threads
+    async def close(self) -> None:
+        if self.checkpointer is not None:
+            client = getattr(self.checkpointer, "_redis", None) or getattr(
+                self.checkpointer, "redis_client", None
+            )
+            if client is not None and hasattr(client, "aclose"):
+                await client.aclose()
+        self.agent = None
+        self.checkpointer = None
+
+    def _require_ready(self) -> None:
+        if self.agent is None or self.checkpointer is None:
+            raise RuntimeError("Personal chief is not initialized")
+
+    async def search_recipes(
+        self, prompt: str | None, image: str | None, thread_id: str
+    ) -> AsyncIterator[str]:
+        self._require_ready()
+        text = (prompt or "").strip()
+        if not text and not image:
+            yield "请提供食材描述或上传一张食材图片。"
+            return
+
+        content: str | list[dict[str, str]]
+        if image:
+            content = [
+                {"type": "image", "url": image},
+                {
+                    "type": "text",
+                    "text": text or "请识别图片中的食材并推荐菜谱。",
+                },
+            ]
+        else:
+            content = text
+
+        try:
+            async for chunk, _metadata in self.agent.astream(
+                {"messages": [HumanMessage(content=content)]},
+                {"configurable": {"thread_id": thread_id}},
+                stream_mode="messages",
+            ):
+                if isinstance(chunk, AIMessageChunk) and chunk.content:
+                    yield str(chunk.content)
+        except Exception:
+            logger.exception("recipe search failed for thread %s", thread_id)
+            yield "信息检索失败，请稍后重试或手动输入食材列表。"
+
+    async def clear_messages(self, thread_id: str) -> None:
+        self._require_ready()
+        await self.checkpointer.adelete_thread(thread_id)
+
+    async def get_messages(self, thread_id: str) -> list[dict[str, str]]:
+        self._require_ready()
+        checkpoint = await self.checkpointer.aget(
+            {"configurable": {"thread_id": thread_id}}
+        )
+        messages = (checkpoint or {}).get("channel_values", {}).get("messages", [])
+        result: list[dict[str, str]] = []
+
+        for msg in messages:
+            if not msg.content:
+                continue
+            if isinstance(msg, HumanMessage):
+                if isinstance(msg.content, list):
+                    text = " ".join(
+                        str(part.get("text", ""))
+                        for part in msg.content
+                        if isinstance(part, dict) and part.get("type") == "text"
+                    )
+                    image = next(
+                        (
+                            str(part.get("url"))
+                            for part in msg.content
+                            if isinstance(part, dict) and part.get("type") == "image"
+                        ),
+                        None,
+                    )
+                    entry = {"role": "user", "content": text}
+                    if image:
+                        entry["image_url"] = image
+                    result.append(entry)
+                else:
+                    result.append({"role": "user", "content": str(msg.content)})
+            elif isinstance(msg, AIMessage):
+                result.append({"role": "assistant", "content": str(msg.content)})
+        return result
+
+
+personal_chief = PersonalChief()

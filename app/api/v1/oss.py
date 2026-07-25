@@ -1,54 +1,65 @@
-import alibabacloud_oss_v2 as oss
-from fastapi import APIRouter
-from datetime import timedelta
 import os
-# 加载环境变量
+import uuid
+from datetime import timedelta
+from pathlib import PurePath
+from urllib.parse import quote
+
+import alibabacloud_oss_v2 as oss
 from dotenv import load_dotenv
+from fastapi import APIRouter, HTTPException, Query
 
 load_dotenv()
 router = APIRouter()
 
-# 从环境变量中加载凭证信息，用于身份验证
-credentials_provider = oss.credentials.EnvironmentVariableCredentialsProvider()
+ALLOWED_IMAGE_TYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+}
 
-# 加载SDK的默认配置，并设置凭证提供者
-cfg = oss.config.load_default()
-cfg.credentials_provider = credentials_provider
 
-# 方式一：只填写Region（推荐）
-# 必须指定Region ID，SDK会根据Region自动构造HTTPS访问域名
-cfg.region = 'cn-beijing'
-
-# 使用配置好的信息创建OSS客户端
-client = oss.Client(cfg)
-
-# OSS 域名配置
-OSS_ENDPOINT = os.getenv("OSS_ENDPOINT", "oss-cn-beijing.aliyuncs.com")
-OSS_BUCKET = os.getenv("OSS_BUCKET")
+def _client() -> oss.Client:
+    cfg = oss.config.load_default()
+    cfg.credentials_provider = oss.credentials.EnvironmentVariableCredentialsProvider()
+    cfg.region = os.getenv("OSS_REGION", "cn-beijing")
+    return oss.Client(cfg)
 
 
 @router.get("/oss/presign")
-def chat_endpoint(filename: str):
-    # 根据文件扩展名判断 Content-Type
-    content_type_map = {
-        "jpg": "image/jpeg",
-        "jpeg": "image/jpeg",
-        "png": "image/png",
-        "gif": "image/gif",
-        "webp": "image/webp",
-    }
-    ext = filename.split(".")[-1].lower() if "." in filename else "jpg"
-    content_type = content_type_map.get(ext, "application/octet-stream")
+def create_upload_url(
+    filename: str = Query(..., min_length=1, max_length=255),
+    size: int = Query(..., gt=0, le=10 * 1024 * 1024),
+):
+    """Create a collision-resistant, image-only OSS upload URL."""
+    suffix = PurePath(filename).suffix.lower()
+    content_type = ALLOWED_IMAGE_TYPES.get(suffix)
+    if content_type is None:
+        raise HTTPException(status_code=400, detail="Unsupported image type")
 
-    pre_result = client.presign(oss.PutObjectRequest(
-        bucket=OSS_BUCKET,
-        key=filename,
-        content_type=content_type,
-    ), expires=timedelta(seconds=3600))
+    bucket = os.getenv("OSS_BUCKET")
+    endpoint = os.getenv("OSS_ENDPOINT", "oss-cn-beijing.aliyuncs.com")
+    if not bucket:
+        raise HTTPException(status_code=503, detail="OSS is not configured")
 
-    # 返回上传 URL 和可访问的图片路径
+    object_key = f"uploads/{uuid.uuid4().hex}{suffix}"
+    try:
+        result = _client().presign(
+            oss.PutObjectRequest(
+                bucket=bucket,
+                key=object_key,
+                content_type=content_type,
+                content_length=size,
+                forbid_overwrite=True,
+            ),
+            expires=timedelta(minutes=15),
+        )
+    except Exception:
+        raise HTTPException(status_code=503, detail="Unable to create upload URL")
+
     return {
-        "uploadUrl": pre_result.url.strip('"'),
+        "uploadUrl": result.url.strip('"'),
         "contentType": content_type,
-        "accessUrl": f"https://{OSS_BUCKET}.{OSS_ENDPOINT}/{filename}"
+        "accessUrl": f"https://{bucket}.{endpoint}/{quote(object_key)}",
     }

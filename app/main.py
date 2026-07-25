@@ -1,27 +1,26 @@
 import os
-from fastapi import FastAPI
-from fastapi.responses import FileResponse
-from fastapi.middleware.cors import CORSMiddleware
-from app.api.v1 import chat
-from app.api.v1 import oss
-from app.api.v1 import sessions
-from app.common.logger import setup_logging
 from contextlib import asynccontextmanager
-from app.agent.email_agent import email_agent
-# 初始化日志配置
-setup_logging()
 
 from dotenv import load_dotenv
-load_dotenv()
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
 
-# 使用 lifespan 管理 checkpointer 生命周期
+from app.agent.personal_chief import personal_chief
+from app.api.v1 import chat, oss, sessions
+from app.common.logger import setup_logging
+
+load_dotenv()
+setup_logging()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # 启动时初始化 checkpointer 和 agent
-    await email_agent.init()
-    yield
-    # 停机时，关闭连接
-    await email_agent.close()
+    await personal_chief.init()
+    try:
+        yield
+    finally:
+        await personal_chief.close()
 
 app = FastAPI(
     title="Personal Chief API",
@@ -30,23 +29,25 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# 1. 配置跨域资源共享 (CORS)
-# 插件开发中，由于请求来自浏览器扩展环境，必须正确配置 CORS
+origins = [
+    origin.strip()
+    for origin in os.getenv(
+        "CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
+    ).split(",")
+    if origin.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # 生产环境建议指定插件的 ID 或具体域名
-    allow_credentials=True,
+    allow_origins=origins,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# 2.挂载路由
 app.include_router(chat.router, prefix="/api/v1", tags=["对话"])
 app.include_router(oss.router, prefix="/api/v1", tags=["申请上传签名url"])
 app.include_router(sessions.router, prefix="/api/v1", tags=["会话管理"])
 
-# 3.前端资源目录（由下方 fallback 路由按需返回，不在 "/" 挂载 StaticFiles，
-#   否则它会拦截所有请求导致 /api/v1/* 全部 404）
 static_dir = os.path.join(os.path.dirname(__file__), "static")
 
 # 前端 fallback 路由 - 只处理非 API 请求
@@ -54,7 +55,6 @@ static_dir = os.path.join(os.path.dirname(__file__), "static")
 async def serve_frontend(path: str):
     # 排除 API 路径
     if path.startswith("api/"):
-        from fastapi.responses import JSONResponse
         return JSONResponse({"error": "Not Found"}, status_code=404)
     # 如果请求的是静态文件，直接返回
     file_path = os.path.join(static_dir, path)
