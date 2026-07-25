@@ -51,7 +51,6 @@ def create_upload_url(
                 key=object_key,
                 content_type=content_type,
                 content_length=size,
-                forbid_overwrite=True,
             ),
             expires=timedelta(minutes=15),
         )
