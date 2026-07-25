@@ -7,12 +7,11 @@ import { useChat } from '@/composables/useChat'
 
 const {
   messages,
-  threads,
+  sessions,
   threadId,
   isLoading,
-  initThread,
-  loadHistory,
-  loadThreads,
+  initialize,
+  loadSessions,
   switchThread,
   newSession,
   deleteThread,
@@ -22,7 +21,7 @@ const chatRef = ref<InstanceType<typeof AppChat> | null>(null)
 
 // 接收 AppChat 发送消息完成后的回调，刷新侧边栏
 function handleSendMessage() {
-  loadThreads()
+  loadSessions()
 }
 
 // 接收 AppChat 设置 loading 状态
@@ -46,9 +45,7 @@ async function handleDeleteThread(id: string) {
 }
 
 onMounted(async () => {
-  initThread()
-  await loadHistory()
-  await loadThreads()
+  await initialize()
 })
 </script>
 
@@ -66,7 +63,7 @@ onMounted(async () => {
     <div class="flex h-screen pt-16">
       <!-- Sidebar -->
       <ChatSidebar
-        :threads="threads"
+        :sessions="sessions"
         :active-thread-id="threadId"
         @select-thread="handleSelectThread"
         @new-session="handleNewSession"
@@ -77,7 +74,7 @@ onMounted(async () => {
       <main class="flex-1 min-w-0">
         <AppChat
           ref="chatRef"
-          :messages="messages"
+          v-model:messages="messages"
           :thread-id="threadId"
           :is-loading="isLoading"
           @send-message="handleSendMessage"

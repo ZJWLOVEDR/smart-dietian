@@ -56,7 +56,7 @@ function handleKeydown(e: KeyboardEvent) {
 </script>
 
 <template>
-  <div class="fixed bottom-0 right-0 left-72 z-50">
+  <div class="fixed bottom-0 left-0 right-0 z-50 md:left-72">
     <div class="max-w-3xl mx-auto px-6 pb-5">
       <div class="bg-white/80 backdrop-blur-xl rounded-2xl border border-gray-200/60 shadow-lg shadow-gray-200/40 p-3">
         <!-- Image preview -->
@@ -67,6 +67,7 @@ function handleKeydown(e: KeyboardEvent) {
             alt="preview"
           />
           <button
+            type="button"
             class="absolute -top-2 -right-2 w-6 h-6 rounded-full bg-red-500 text-white flex items-center justify-center shadow-md hover:bg-red-600 transition-colors"
             @click="handleClearImage"
           >
@@ -77,6 +78,7 @@ function handleKeydown(e: KeyboardEvent) {
         <div class="flex items-end gap-2">
           <!-- Image upload -->
           <button
+            type="button"
             class="flex-shrink-0 w-10 h-10 rounded-xl flex items-center justify-center text-gray-400 hover:text-primary-500 hover:bg-primary-50 transition-all"
             @click="fileInputRef?.click()"
           >
@@ -102,6 +104,7 @@ function handleKeydown(e: KeyboardEvent) {
 
           <!-- Send -->
           <button
+            type="button"
             :disabled="!canSend"
             class="flex-shrink-0 w-10 h-10 rounded-xl flex items-center justify-center text-white transition-all active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed"
             :class="canSend

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, nextTick } from 'vue'
+import { onBeforeUnmount, ref, watch, nextTick } from 'vue'
 import ChatMessage from './ChatMessage.vue'
 import ChatEmpty from './ChatEmpty.vue'
 import ChatInput from './ChatInput.vue'
@@ -8,10 +8,10 @@ import { useImageUpload } from '@/composables/useImageUpload'
 import type { ChatMessage as ChatMessageType } from '@/api/chat'
 
 const props = defineProps<{
-  messages: ChatMessageType[]
   threadId: string
   isLoading: boolean
 }>()
+const messages = defineModel<ChatMessageType[]>('messages', { required: true })
 
 const emit = defineEmits<{
   sendMessage: []
@@ -26,6 +26,7 @@ const {
 } = useImageUpload()
 
 const chatContainer = ref<HTMLDivElement | null>(null)
+let abortController: AbortController | null = null
 
 function scrollToBottom() {
   nextTick(() => {
@@ -35,11 +36,13 @@ function scrollToBottom() {
   })
 }
 
-watch(() => props.messages.length, scrollToBottom)
+watch(() => messages.value.length, scrollToBottom)
 watch(
-  () => props.messages[props.messages.length - 1]?.content,
+  () => messages.value[messages.value.length - 1]?.content,
   scrollToBottom
 )
+watch(() => props.threadId, () => abortController?.abort())
+onBeforeUnmount(() => abortController?.abort())
 
 function handleFileSelected(file: File) {
   createPreview(file)
@@ -49,20 +52,25 @@ async function handleSend(text: string, file: File | null) {
   if (props.isLoading) return
 
   let imageUrl: string | null = null
-  if (file) {
-    imageUrl = await upload(file)
+  try {
+    if (file) imageUrl = await upload(file)
+  } catch (error) {
+    messages.value.push({
+      role: 'assistant',
+      content: `⚠️ 图片上传失败：${error instanceof Error ? error.message : '请重试'}`,
+    })
+    return
   }
 
-  // 直接修改 props.messages（同一个数组引用）
   const userMsg: ChatMessageType = { role: 'user', content: text }
   if (imageUrl) userMsg.image_url = imageUrl
-  props.messages.push(userMsg)
+  messages.value.push(userMsg)
 
   const aiMsg: ChatMessageType = { role: 'assistant', content: '' }
-  props.messages.push(aiMsg)
+  messages.value.push(aiMsg)
 
-  // 流式请求
   emit('setLoading', true)
+  abortController = new AbortController()
   try {
     await streamChat(
       {
@@ -72,12 +80,16 @@ async function handleSend(text: string, file: File | null) {
       },
       (chunk) => {
         aiMsg.content += chunk
-      }
+      },
+      abortController.signal
     )
     emit('sendMessage')
-  } catch {
-    aiMsg.content += `\n\n⚠️ 流式响应中断`
+  } catch (error) {
+    if (!(error instanceof Error && error.name === 'AbortError')) {
+      aiMsg.content += `\n\n⚠️ ${error instanceof Error ? error.message : '流式响应中断'}`
+    }
   } finally {
+    abortController = null
     emit('setLoading', false)
   }
 }

@@ -11,17 +11,17 @@ export function useImageUpload() {
     previewUrl.value = URL.createObjectURL(file)
   }
 
-  async function upload(file: File): Promise<string | null> {
+  async function upload(file: File): Promise<string> {
     isUploading.value = true
 
     try {
-      const { uploadUrl, accessUrl } = await getPresignUrl(file.name)
-      await uploadToOss(uploadUrl, file)
+      const { uploadUrl, accessUrl, contentType } = await getPresignUrl(file.name, file.size)
+      await uploadToOss(uploadUrl, file, contentType)
       uploadedUrl.value = accessUrl
       return accessUrl
-    } catch {
+    } catch (error) {
       uploadedUrl.value = null
-      return null
+      throw error
     } finally {
       isUploading.value = false
     }
