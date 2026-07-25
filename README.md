@@ -36,14 +36,15 @@
 |------|------|------|
 | FastAPI | 0.128.0 | Web 框架 |
 | LangChain | 1.2.3 | LLM 应用框架 |
-| LangGraph | 0.7.60 | Agent 状态图编排 |
+| LangGraph | 1.x（由 LangChain 引入） | Agent 状态图编排 |
 | langgraph-checkpoint-redis | 0.4.0 | Redis 会话记忆持久化 |
 | langchain-tavily | 0.2.17 | Tavily 网络搜索工具 |
 | Uvicorn | 0.40.0 | ASGI 服务器 |
 | Redis Stack | latest | 向量存储 + RediSearch |
 | 阿里云 OSS v2 | 1.2.4 | 图片对象存储 |
 
-**LLM 模型**：通义千问 Qwen 3.7 Plus（通过 DashScope OpenAI 兼容 API）
+**LLM 模型**：默认使用 `qwen3-omni-flash-2025-12-01`（可通过
+`DASHSCOPE_MODEL` 覆盖），经 DashScope OpenAI 兼容 API 调用。
 
 ### 前端
 
@@ -96,7 +97,6 @@ SmartDietian/
 │   └── tailwind.config.js
 ├── .env                           # 环境变量（不提交）
 ├── .gitignore
-├── CLAUDE.md                      # AI 辅助开发指南
 ├── pyproject.toml                 # Python 项目配置
 ├── uv.lock                        # uv 依赖锁文件
 └── README.md
@@ -154,6 +154,7 @@ docker run -d --name redis-stack -p 6379:6379 redis/redis-stack:latest
 # 通义千问 API（DashScope OpenAI 兼容接口）
 DASHSCOPE_API_KEY=your_dashscope_api_key
 DASHSCOPE_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+DASHSCOPE_MODEL=qwen3-omni-flash-2025-12-01
 
 # Tavily 搜索 API
 TAVILY_API_KEY=your_tavily_api_key
@@ -163,11 +164,15 @@ OSS_ACCESS_KEY_ID=your_access_key_id
 OSS_ACCESS_KEY_SECRET=your_access_key_secret
 OSS_ENDPOINT=oss-cn-beijing.aliyuncs.com
 OSS_BUCKET=your_bucket_name
+OSS_REGION=cn-beijing
 
 # Redis 配置
 REDIS_HOST=localhost
 REDIS_PORT=6379
 REDIS_DB=0
+
+# 可选，逗号分隔；生产环境请填写实际前端域名
+CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
 ```
 
 ### 4. 后端部署
@@ -219,7 +224,8 @@ cd .. && uvicorn app.main:app --host 0.0.0.0 --port 8001
 | POST | `/chat/stream` | 流式对话（SSE），支持文本 + 图片多模态输入 |
 | GET | `/chat/messages?thread_id=xxx` | 获取指定会话的历史消息 |
 | DELETE | `/chat/messages?thread_id=xxx` | 删除指定会话 |
-| GET | `/chat/threads` | 获取所有会话列表 |
+会话必须先通过 `POST /sessions` 创建；聊天接口不会接受未登记的
+`thread_id`。
 
 #### 流式对话请求示例
 
@@ -235,9 +241,19 @@ cd .. && uvicorn app.main:app --host 0.0.0.0 --port 8001
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/oss/presign?filename=food.jpg` | 获取 OSS 预签名上传 URL |
+| GET | `/oss/presign?filename=food.jpg&size=102400` | 获取 OSS 预签名上传 URL |
 
-返回 `uploadUrl`（用于客户端直传）和 `accessUrl`（图片访问地址）。
+只接受 JPG、PNG、GIF 和 WebP，最大 10 MiB。服务端会生成随机对象名，
+签名有效期为 15 分钟。返回 `uploadUrl`、`contentType` 和 `accessUrl`。
+
+### 会话
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| POST | `/sessions` | 创建会话 |
+| GET | `/sessions?user_id=xxx&biz_type=diet` | 查询会话 |
+| DELETE | `/sessions/{thread_id}` | 删除会话及 checkpoint |
+| GET | `/sessions/{thread_id}/messages` | 获取会话消息 |
 
 ## Agent 工作流程
 
@@ -270,10 +286,10 @@ cd .. && uvicorn app.main:app --host 0.0.0.0 --port 8001
 ### Agent（`app/agent/personal_chief.py`）
 
 - 基于 LangChain `create_agent` 构建
-- 使用 **Qwen 3.7 Plus** 多模态模型，支持图文理解
+- 默认使用 **Qwen Omni Flash** 多模态模型，支持图文理解
 - 集成 **Tavily Search** 作为网络搜索工具
-- 通过 **RedisSaver** 实现 LangGraph Checkpoint 会话持久化
-- 支持 `stream_mode="messages"` 逐 token 流式输出
+- 通过 **AsyncRedisSaver** 实现 LangGraph Checkpoint 会话持久化
+- 使用异步 `astream` 逐 token 流式输出，避免阻塞事件循环
 
 ### 前端会话管理（`useChat.ts` + `ChatSidebar.vue`）
 
@@ -307,6 +323,18 @@ docs: 文档更新
 refactor: 重构
 style: 格式调整
 chore: 构建/工具配置
+```
+
+### 验证
+
+```bash
+# 后端单元测试
+python -m unittest discover -s tests -v
+
+# 前端类型检查与生产构建
+cd frontend
+npm exec -- vue-tsc --noEmit
+npm run build
 ```
 
 ## 常见问题
