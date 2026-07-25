@@ -60,7 +60,7 @@ onMounted(async () => {
 
     <AppHeader @new-session="handleNewSession" />
 
-    <div class="flex h-screen pt-16">
+    <div class="flex h-screen flex-col pt-16 md:flex-row">
       <!-- Sidebar -->
       <ChatSidebar
         :sessions="sessions"
@@ -71,7 +71,7 @@ onMounted(async () => {
       />
 
       <!-- Main chat area -->
-      <main class="flex-1 min-w-0">
+      <main class="min-h-0 min-w-0 flex-1">
         <AppChat
           ref="chatRef"
           v-model:messages="messages"
